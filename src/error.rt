@@ -1,0 +1,40 @@
+// Copyright 2026 James Trefry
+// SPDX-License-Identifier: MIT
+
+//! JSON parse and encode errors.
+
+use std::fmt;
+
+/// Failure while parsing or writing JSON.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error {
+    message: &'static str,
+}
+
+impl Error {
+    /// Build an error with a short reason.
+    pub fn new(message: &'static str) -> Error {
+        Error { message }
+    }
+
+    /// Reason text.
+    pub fn message(&self) -> &'static str {
+        self.message
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_uses_the_message() {
+        assert_eq!(Error::new("bad json").to_string(), "bad json");
+    }
+}

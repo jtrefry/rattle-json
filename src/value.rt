@@ -1,0 +1,84 @@
+// Copyright 2026 James Trefry
+// SPDX-License-Identifier: MIT
+
+//! JSON values.
+
+/// JSON object. Keys keep insertion order.
+pub type Map = Vec<(String, Value)>;
+
+/// JSON number.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Number {
+    /// Integer that fits in `i64`.
+    I64(i64),
+    /// Other finite number.
+    F64(f64),
+}
+
+impl Number {
+    /// Integer value, if this number is an `i64`.
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Number::I64(value) => Some(*value),
+            Number::F64(_) => None,
+        }
+    }
+}
+
+/// JSON value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    /// `null`
+    Null,
+    /// `true` or `false`
+    Bool(bool),
+    /// Number
+    Number(Number),
+    /// String
+    String(String),
+    /// Array
+    Array(Vec<Value>),
+    /// Object
+    Object(Map),
+}
+
+impl Value {
+    /// Object field, if this value is an object.
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        match self {
+            Value::Object(map) => map
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value),
+            _ => None,
+        }
+    }
+
+    /// Bool, if this value is a bool.
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Value::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// String, if this value is a string.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::String(value) => Some(value.as_str()),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn object_get_finds_a_field() {
+        let value = Value::Object(vec![("ok".to_string(), Value::Bool(true))]);
+        assert_eq!(value.get("ok").and_then(Value::as_bool), Some(true));
+        assert_eq!(value.get("missing"), None);
+    }
+}

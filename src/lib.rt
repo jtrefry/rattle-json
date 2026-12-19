@@ -1,0 +1,33 @@
+// Copyright 2026 James Trefry
+// SPDX-License-Identifier: MIT
+
+//! JSON parse and write for a documented subset.
+//!
+//! Values are objects, arrays, strings, numbers, `true`, `false`, and `null`.
+
+#![dialect(Rust)]
+
+mod error;
+mod parse;
+mod value;
+mod write;
+
+pub use error::Error;
+pub use parse::{from_slice, from_str};
+pub use value::{Map, Number, Value};
+pub use write::{to_string, to_vec};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_object() {
+        let text = "{\"ok\":true,\"n\":2,\"items\":[1,null]}";
+        let value = from_str(text).unwrap();
+        let encoded = to_string(&value).unwrap();
+        let again = from_str(&encoded).unwrap();
+        assert_eq!(value, again);
+        assert_eq!(value.get("ok").and_then(Value::as_bool), Some(true));
+    }
+}
