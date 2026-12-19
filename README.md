@@ -2,9 +2,24 @@
 
 JSON parse and write for [Rattle](https://github.com/anthropics/rattle).
 
-This library is part of [Rattle Tiny API](https://github.com/jtrefry/rattle-tiny-api). That app is the guide for goals, architecture, and coding patterns.
+This library is part of [Rattle Tiny API](https://github.com/jtrefry/rattle-tiny-api). Goals, architecture, and coding patterns live in that repository:
 
-The public names follow the Rust [`serde_json`](https://docs.rs/serde_json) crate where they fit. This slice parses and writes objects, arrays, strings, numbers, `true`, `false`, and `null`. Encoding is explicit.
+- [Architecture](https://github.com/jtrefry/rattle-tiny-api/blob/main/docs/architecture/README.md)
+- [Coding patterns](https://github.com/jtrefry/rattle-tiny-api/blob/main/docs/architecture/patterns.md)
+- [Library plan](https://github.com/jtrefry/rattle-tiny-api/blob/main/docs/plans/libraries.md)
+
+The public names follow the Rust [`serde_json`](https://docs.rs/serde_json) crate where they fit. Encoding is explicit.
+
+## Public API
+
+This slice parses and writes objects, arrays, strings, numbers, `true`, `false`, and `null`:
+
+- `Value`, `Number`, and `Map`
+- `from_str` and `from_slice`
+- `to_string` and `to_vec`
+- `Error` with a short reason
+
+`Value::get`, `Value::as_bool`, and `Value::as_str` read common fields.
 
 ## Clone
 
