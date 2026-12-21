@@ -1,0 +1,550 @@
+// Copyright 2026 James Trefry
+// SPDX-License-Identifier: MIT
+
+//! Typed decode and encode between Rust values and [`Value`].
+//!
+//! [`FromJson`] reads a typed value out of a [`Value`]. [`ToJson`] builds a
+//! [`Value`] from a typed value. `#[derive(FromJson, ToJson)]` writes both for
+//! a struct with named fields, or for an enum of unit variants.
+
+use std::fmt;
+
+use crate::error::Error;
+use crate::value::{Number, Value};
+
+/// Failure while decoding a [`Value`] into a typed value.
+///
+/// The path names the field or item that failed, such as `$.items[2].name`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodeError {
+    path: String,
+    message: &'static str,
+}
+
+impl DecodeError {
+    /// Error at the current value, with a short reason.
+    pub fn new(message: &'static str) -> DecodeError {
+        DecodeError {
+            path: String::new(),
+            message,
+        }
+    }
+
+    /// Path from the root to the failing value, such as `$.user.email`.
+    pub fn path(&self) -> String {
+        format!("${}", self.path)
+    }
+
+    /// Reason text.
+    pub fn message(&self) -> &'static str {
+        self.message
+    }
+
+    /// The same error, one object field further from the root.
+    pub fn within(self, field: &str) -> DecodeError {
+        DecodeError {
+            path: format!(".{}{}", field, self.path),
+            message: self.message,
+        }
+    }
+
+    /// The same error, one array item further from the root.
+    pub fn within_index(self, index: usize) -> DecodeError {
+        DecodeError {
+            path: format!("[{}]{}", index, self.path),
+            message: self.message,
+        }
+    }
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "${}: {}", self.path, self.message)
+    }
+}
+
+impl From<Error> for DecodeError {
+    /// A parse error, at the root, so one `?` covers parse and decode.
+    fn from(error: Error) -> DecodeError {
+        DecodeError::new(error.message())
+    }
+}
+
+/// Read a typed value out of a [`Value`].
+pub trait FromJson: Sized {
+    /// Decode `value`.
+    fn from_json(value: &Value) -> Result<Self, DecodeError>;
+
+    /// Value to use when an object field is absent. `None` means the field is
+    /// required. `Option<T>` returns `Some(None)`, so optional fields may be
+    /// left out.
+    fn from_missing() -> Option<Self> {
+        None
+    }
+}
+
+/// Build a [`Value`] from a typed value.
+pub trait ToJson {
+    /// Encode `self`.
+    fn to_json(&self) -> Value;
+}
+
+/// Decode a typed value from `value`.
+pub fn from_value<T: FromJson>(value: &Value) -> Result<T, DecodeError> {
+    T::from_json(value)
+}
+
+/// Encode a typed value as a [`Value`].
+pub fn to_value<T: ToJson>(value: &T) -> Value {
+    value.to_json()
+}
+
+/// Decode the field `name` of the object `value`.
+///
+/// A missing field is an error unless the field type allows absence, as
+/// `Option<T>` does. Errors carry the field in their path.
+pub fn field<T: FromJson>(value: &Value, name: &str) -> Result<T, DecodeError> {
+    let Value::Object(map) = value else {
+        return Err(DecodeError::new("expected an object"));
+    };
+    match map.iter().find(|(key, _)| key == name) {
+        Some((_, item)) => T::from_json(item).map_err(|error| error.within(name)),
+        None => match T::from_missing() {
+            Some(absent) => Ok(absent),
+            None => Err(DecodeError::new("missing field").within(name)),
+        },
+    }
+}
+
+/// Check that `value` is an object whose keys are all in `allowed` and that no
+/// key repeats. Typed decoding refuses unknown fields so that a misspelled
+/// field fails loudly instead of being ignored.
+pub fn expect_fields(value: &Value, allowed: &[&str]) -> Result<(), DecodeError> {
+    let Value::Object(map) = value else {
+        return Err(DecodeError::new("expected an object"));
+    };
+    for (index, (key, _)) in map.iter().enumerate() {
+        if !allowed.iter().any(|name| *name == key.as_str()) {
+            return Err(DecodeError::new("unknown field").within(key));
+        }
+        if map.iter().take(index).any(|(earlier, _)| earlier == key) {
+            return Err(DecodeError::new("duplicate field").within(key));
+        }
+    }
+    Ok(())
+}
+
+/// Text of a unit enum variant, for the [`FromJson`] derive.
+pub fn variant_name(value: &Value) -> Result<&str, DecodeError> {
+    match value {
+        Value::String(text) => Ok(text.as_str()),
+        _ => Err(DecodeError::new("expected a string")),
+    }
+}
+
+impl FromJson for Value {
+    fn from_json(value: &Value) -> Result<Value, DecodeError> {
+        Ok(value.clone())
+    }
+}
+
+impl ToJson for Value {
+    fn to_json(&self) -> Value {
+        self.clone()
+    }
+}
+
+impl FromJson for bool {
+    fn from_json(value: &Value) -> Result<bool, DecodeError> {
+        match value {
+            Value::Bool(flag) => Ok(*flag),
+            _ => Err(DecodeError::new("expected a bool")),
+        }
+    }
+}
+
+impl ToJson for bool {
+    fn to_json(&self) -> Value {
+        Value::Bool(*self)
+    }
+}
+
+impl FromJson for String {
+    fn from_json(value: &Value) -> Result<String, DecodeError> {
+        match value {
+            Value::String(text) => Ok(text.clone()),
+            _ => Err(DecodeError::new("expected a string")),
+        }
+    }
+}
+
+impl ToJson for String {
+    fn to_json(&self) -> Value {
+        Value::String(self.clone())
+    }
+}
+
+impl ToJson for &str {
+    fn to_json(&self) -> Value {
+        Value::String(self.to_string())
+    }
+}
+
+fn integer(value: &Value) -> Result<i64, DecodeError> {
+    match value {
+        Value::Number(Number::I64(number)) => Ok(*number),
+        Value::Number(Number::F64(_)) => Err(DecodeError::new("expected an integer")),
+        _ => Err(DecodeError::new("expected a number")),
+    }
+}
+
+macro_rules! integer_json {
+    ($($integer:ty),*) => {$(
+        impl FromJson for $integer {
+            fn from_json(value: &Value) -> Result<$integer, DecodeError> {
+                <$integer>::try_from(integer(value)?)
+                    .map_err(|_| DecodeError::new("integer out of range"))
+            }
+        }
+    )*};
+}
+
+integer_json!(i64, i32, i16, i8, u64, u32, u16, u8, usize);
+
+impl ToJson for i64 {
+    fn to_json(&self) -> Value {
+        Value::Number(Number::I64(*self))
+    }
+}
+
+macro_rules! small_integer_to_json {
+    ($($integer:ty),*) => {$(
+        impl ToJson for $integer {
+            fn to_json(&self) -> Value {
+                Value::Number(Number::I64(i64::from(*self)))
+            }
+        }
+    )*};
+}
+
+small_integer_to_json!(i32, i16, i8, u32, u16, u8);
+
+macro_rules! wide_integer_to_json {
+    ($($integer:ty),*) => {$(
+        impl ToJson for $integer {
+            /// Encodes as an integer when it fits in `i64`, else as a float.
+            fn to_json(&self) -> Value {
+                match i64::try_from(*self) {
+                    Ok(number) => Value::Number(Number::I64(number)),
+                    Err(_) => Value::Number(Number::F64(*self as f64)),
+                }
+            }
+        }
+    )*};
+}
+
+wide_integer_to_json!(u64, usize);
+
+impl FromJson for f64 {
+    fn from_json(value: &Value) -> Result<f64, DecodeError> {
+        match value {
+            Value::Number(Number::F64(number)) => Ok(*number),
+            Value::Number(Number::I64(number)) => Ok(*number as f64),
+            _ => Err(DecodeError::new("expected a number")),
+        }
+    }
+}
+
+impl ToJson for f64 {
+    fn to_json(&self) -> Value {
+        Value::Number(Number::F64(*self))
+    }
+}
+
+impl<T: FromJson> FromJson for Option<T> {
+    fn from_json(value: &Value) -> Result<Option<T>, DecodeError> {
+        match value {
+            Value::Null => Ok(None),
+            other => T::from_json(other).map(Some),
+        }
+    }
+
+    fn from_missing() -> Option<Option<T>> {
+        Some(None)
+    }
+}
+
+impl<T: ToJson> ToJson for Option<T> {
+    fn to_json(&self) -> Value {
+        match self {
+            Some(item) => item.to_json(),
+            None => Value::Null,
+        }
+    }
+}
+
+impl<T: FromJson> FromJson for Vec<T> {
+    fn from_json(value: &Value) -> Result<Vec<T>, DecodeError> {
+        let Value::Array(items) = value else {
+            return Err(DecodeError::new("expected an array"));
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            out.push(T::from_json(item).map_err(|error| error.within_index(index))?);
+        }
+        Ok(out)
+    }
+}
+
+impl<T: ToJson> ToJson for Vec<T> {
+    fn to_json(&self) -> Value {
+        Value::Array(self.iter().map(ToJson::to_json).collect())
+    }
+}
+
+/// Derive [`FromJson`] for a struct with named fields, or for an enum of unit
+/// variants.
+///
+/// A struct decodes from an object with exactly its fields. Unknown and
+/// repeated keys are errors. `Option` fields may be absent or `null`. A unit
+/// enum decodes from the variant's name as a string.
+#[macro_export]
+macro_rules! FromJson {
+    derive() (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident {
+            $($(#[$field_meta:meta])* $field_vis:vis $field:ident : $ty:ty),* $(,)?
+        }
+    ) => {
+        impl $crate::FromJson for $name {
+            fn from_json(value: &$crate::Value) -> Result<$name, $crate::DecodeError> {
+                $crate::expect_fields(value, &[$(stringify!($field)),*])?;
+                Ok($name {
+                    $($field: $crate::field(value, stringify!($field))?,)*
+                })
+            }
+        }
+    };
+    derive() (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident),* $(,)?
+        }
+    ) => {
+        impl $crate::FromJson for $name {
+            fn from_json(value: &$crate::Value) -> Result<$name, $crate::DecodeError> {
+                match $crate::variant_name(value)? {
+                    $(stringify!($variant) => Ok($name::$variant),)*
+                    _ => Err($crate::DecodeError::new("unknown variant")),
+                }
+            }
+        }
+    };
+}
+
+/// Derive [`ToJson`] for a struct with named fields, or for an enum of unit
+/// variants.
+///
+/// A struct encodes as an object with its fields in declared order. `None`
+/// encodes as `null`. A unit enum encodes as the variant's name.
+#[macro_export]
+macro_rules! ToJson {
+    derive() (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident {
+            $($(#[$field_meta:meta])* $field_vis:vis $field:ident : $ty:ty),* $(,)?
+        }
+    ) => {
+        impl $crate::ToJson for $name {
+            fn to_json(&self) -> $crate::Value {
+                $crate::Value::Object(vec![
+                    $((stringify!($field).to_string(), $crate::ToJson::to_json(&self.$field)),)*
+                ])
+            }
+        }
+    };
+    derive() (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident),* $(,)?
+        }
+    ) => {
+        impl $crate::ToJson for $name {
+            fn to_json(&self) -> $crate::Value {
+                match self {
+                    $($name::$variant => $crate::Value::String(stringify!($variant).to_string()),)*
+                }
+            }
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{from_str, to_string, FromJson, ToJson};
+
+    /// A record used by the derive tests.
+    #[derive(Clone, Debug, PartialEq, FromJson, ToJson)]
+    struct Task {
+        /// Title text.
+        title: String,
+        done: bool,
+        priority: Priority,
+        tags: Vec<String>,
+        note: Option<String>,
+        count: u32,
+    }
+
+    #[derive(Clone, Debug, PartialEq, FromJson, ToJson)]
+    enum Priority {
+        Low,
+        Urgent,
+    }
+
+    fn task(text: &str) -> Result<Task, DecodeError> {
+        from_value(&from_str(text).unwrap())
+    }
+
+    #[test]
+    fn derive_decodes_a_struct() {
+        let decoded = task(
+            r#"{"title":"ship","done":false,"priority":"Urgent","tags":["a"],"count":3}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            decoded,
+            Task {
+                title: "ship".to_string(),
+                done: false,
+                priority: Priority::Urgent,
+                tags: vec!["a".to_string()],
+                note: None,
+                count: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn derive_round_trips_through_text() {
+        let original = Task {
+            title: "a \"quoted\" title".to_string(),
+            done: true,
+            priority: Priority::Low,
+            tags: Vec::new(),
+            note: Some("later".to_string()),
+            count: 0,
+        };
+        let text = to_string(&to_value(&original)).unwrap();
+        assert_eq!(task(&text).unwrap(), original);
+    }
+
+    #[test]
+    fn errors_name_the_failing_path() {
+        let error = task(r#"{"title":"x","done":false,"priority":"Low","tags":["a",2],"count":1}"#)
+            .unwrap_err();
+        assert_eq!(error.path(), "$.tags[1]");
+        assert_eq!(error.message(), "expected a string");
+        assert_eq!(error.to_string(), "$.tags[1]: expected a string");
+    }
+
+    #[test]
+    fn missing_required_field_is_an_error() {
+        let error = task(r#"{"title":"x","priority":"Low","tags":[],"count":1}"#).unwrap_err();
+        assert_eq!(error.to_string(), "$.done: missing field");
+    }
+
+    #[test]
+    fn unknown_and_duplicate_fields_are_errors() {
+        let unknown =
+            task(r#"{"title":"x","done":true,"priority":"Low","tags":[],"count":1,"titel":"y"}"#)
+                .unwrap_err();
+        assert_eq!(unknown.to_string(), "$.titel: unknown field");
+        let duplicate =
+            task(r#"{"title":"x","title":"y","done":true,"priority":"Low","tags":[],"count":1}"#)
+                .unwrap_err();
+        assert_eq!(duplicate.to_string(), "$.title: duplicate field");
+    }
+
+    #[test]
+    fn unknown_variant_and_wrong_shapes_are_errors() {
+        let variant =
+            task(r#"{"title":"x","done":true,"priority":"High","tags":[],"count":1}"#).unwrap_err();
+        assert_eq!(variant.to_string(), "$.priority: unknown variant");
+        assert_eq!(task("[]").unwrap_err().to_string(), "$: expected an object");
+    }
+
+    #[test]
+    fn integers_check_their_range() {
+        assert_eq!(from_value::<u8>(&from_str("255").unwrap()), Ok(255));
+        assert_eq!(
+            from_value::<u8>(&from_str("256").unwrap()).unwrap_err().message(),
+            "integer out of range"
+        );
+        assert_eq!(
+            from_value::<u32>(&from_str("-1").unwrap()).unwrap_err().message(),
+            "integer out of range"
+        );
+        assert_eq!(
+            from_value::<i64>(&from_str("1.5").unwrap()).unwrap_err().message(),
+            "expected an integer"
+        );
+        assert_eq!(from_value::<f64>(&from_str("2").unwrap()), Ok(2.0));
+    }
+
+    #[test]
+    fn options_accept_null_and_absence() {
+        assert_eq!(from_value::<Option<bool>>(&Value::Null), Ok(None));
+        assert_eq!(from_value::<Option<bool>>(&Value::Bool(true)), Ok(Some(true)));
+        assert_eq!(None::<bool>.to_json(), Value::Null);
+    }
+
+    #[test]
+    fn values_pass_through() {
+        let value = from_str(r#"{"any":[1,"two"]}"#).unwrap();
+        assert_eq!(from_value::<Value>(&value), Ok(value.clone()));
+        assert_eq!(to_value(&value), value);
+        assert_eq!(<Value as FromJson>::from_missing(), None);
+    }
+
+    #[test]
+    fn field_reads_one_member() {
+        let value = from_str(r#"{"n":7}"#).unwrap();
+        assert_eq!(field::<i64>(&value, "n"), Ok(7));
+        assert_eq!(field::<Option<i64>>(&value, "m"), Ok(None));
+        assert_eq!(field::<i64>(&Value::Null, "n").unwrap_err().message(), "expected an object");
+    }
+
+    #[test]
+    fn expect_fields_checks_keys() {
+        let value = from_str(r#"{"a":1}"#).unwrap();
+        assert_eq!(expect_fields(&value, &["a", "b"]), Ok(()));
+        assert_eq!(
+            expect_fields(&value, &["b"]).unwrap_err().to_string(),
+            "$.a: unknown field"
+        );
+    }
+
+    #[test]
+    fn wide_integers_encode_as_numbers() {
+        assert_eq!(7u64.to_json(), Value::Number(Number::I64(7)));
+        assert_eq!(u64::MAX.to_json(), Value::Number(Number::F64(u64::MAX as f64)));
+        assert_eq!(3usize.to_json(), Value::Number(Number::I64(3)));
+        assert_eq!((-2i8).to_json(), Value::Number(Number::I64(-2)));
+        assert_eq!("hi".to_json(), Value::String("hi".to_string()));
+    }
+
+    #[test]
+    fn parse_errors_convert_at_the_root() {
+        fn decode(text: &str) -> Result<Task, DecodeError> {
+            Ok(from_value(&from_str(text)?)?)
+        }
+        assert_eq!(decode("{").unwrap_err().path(), "$");
+    }
+
+    #[test]
+    fn within_builds_paths_from_the_leaf_out() {
+        let error = DecodeError::new("bad").within_index(0).within("items");
+        assert_eq!(error.path(), "$.items[0]");
+    }
+}
