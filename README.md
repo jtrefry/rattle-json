@@ -21,6 +21,30 @@ This slice parses and writes objects, arrays, strings, numbers, `true`, `false`,
 
 `Value::get`, `Value::as_bool`, and `Value::as_str` read common fields.
 
+### Typed values
+
+- `FromJson` and `ToJson`, implemented for `Value`, `bool`, `String`, integers, `f64`, `Option<T>`, and `Vec<T>`
+- `from_value` and `to_value`, named after `serde_json`
+- `#[derive(FromJson, ToJson)]` for structs with named fields and for enums of unit variants
+- `DecodeError`, whose path names the failing field, such as `$.tags[1]: expected a string`
+- `field`, `expect_fields`, and `variant_name`, the helpers the derives call
+
+```rust
+use json::{FromJson, ToJson};
+
+#[derive(FromJson, ToJson)]
+struct Task {
+    title: String,
+    done: bool,
+    note: Option<String>,
+}
+
+let task: Task = json::from_value(&json::from_str(text)?)?;
+let text = json::to_string(&json::to_value(&task))?;
+```
+
+Decoding is strict. A struct refuses unknown and repeated keys, so a misspelled field fails instead of being ignored. A required field must be present. An `Option` field may be absent or `null`, and encodes `None` as `null`. Integers must be whole numbers in range for their type. A unit enum reads and writes its variant name as a string. The derives do not cover generic types, tuple structs, or enums with data: implement `FromJson` and `ToJson` by hand for those.
+
 ## Clone
 
 Develop on x86-64 Linux. Sibling clones under one parent folder are the local Bazel layout:
