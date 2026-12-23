@@ -58,7 +58,7 @@ enum ToServer {
 }
 ```
 
-A `BTreeMap<String, T>` is an object whose keys are data, and a tuple is an array of its length.
+A `Dict<String, T>` is an object whose keys are data, and a tuple is an array of its length.
 
 ### Schemas
 

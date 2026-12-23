@@ -1,0 +1,89 @@
+// Copyright 2026 James Trefry
+// SPDX-License-Identifier: MIT
+
+//! A map that is proved not to panic.
+//!
+//! The Rust dialect's own maps make no such promise, so this module is in
+//! plain Rattle and wraps Rattle's.
+
+#![dialect(Rattle)]
+
+use std::clone::ExactClone;
+use std::collections::{OrdKey, OrdQuery};
+use std::collections::btree_map::{self, BTreeMap};
+
+/// A map in the order of its keys. No method panics.
+#[keyed_by(Ord)]
+#[derive(Clone, Drop)]
+pub struct Dict<K: Ord + ExactClone, V> {
+    map: BTreeMap<K, V>,
+}
+
+impl<K: Ord + ExactClone + Drop, V: Drop> Dict<K, V> {
+    /// An empty map.
+    pub fn new() -> Dict<K, V> {
+        Dict { map: BTreeMap::new() }
+    }
+
+    /// How many entries there are.
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// Whether there are no entries.
+    pub fn is_empty(&self) -> bool {
+        self.map.len() == 0
+    }
+
+    /// The value at `key`.
+    pub fn get<Q: OrdQuery>(&self, key: Q) -> Option<&V>
+    where
+        K: OrdKey<Q>,
+    {
+        self.map.get(key)
+    }
+
+    /// The value at `key`, to change.
+    pub fn get_mut<Q: OrdQuery>(&mut self, key: Q) -> Option<&mut V>
+    where
+        K: OrdKey<Q>,
+    {
+        self.map.get_mut(key)
+    }
+
+    /// Whether `key` has a value.
+    pub fn contains_key<Q: OrdQuery>(&self, key: Q) -> bool
+    where
+        K: OrdKey<Q>,
+    {
+        self.map.contains_key(key)
+    }
+
+    /// Put `value` at `key`, and return what was there.
+    pub fn insert(&mut self, key: K, value: V) -> Option<V> {
+        self.map.insert(key, value)
+    }
+
+    /// Take out the value at `key`.
+    pub fn remove<Q: OrdQuery>(&mut self, key: Q) -> Option<V>
+    where
+        K: OrdKey<Q>,
+    {
+        self.map.remove(key)
+    }
+
+    /// The value at `key`, which is `value` if there was none.
+    pub fn or_insert(&mut self, key: K, value: V) -> &mut V {
+        self.map.entry(key).or_insert(value)
+    }
+
+    /// Each key and value, in order.
+    pub fn iter(&self) -> btree_map::Iter<'_, K, V> {
+        self.map.iter()
+    }
+
+    /// Each value, in the order of the keys.
+    pub fn values(&self) -> btree_map::Values<'_, K, V> {
+        self.map.values()
+    }
+}

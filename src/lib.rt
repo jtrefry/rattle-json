@@ -10,7 +10,9 @@
 //! [`Schema`] describes the same types as JSON Schema.
 
 #![dialect(Rust)]
+#![never_panics]
 
+mod dict;
 mod error;
 mod parse;
 mod schema;
@@ -18,6 +20,7 @@ mod typed;
 mod value;
 mod write;
 
+pub use dict::Dict;
 pub use error::Error;
 pub use parse::{from_slice, from_str};
 pub use schema::{schema_choice, schema_enum, schema_field, schema_struct, schema_variant, Field, Schema, Types};

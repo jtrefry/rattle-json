@@ -8,7 +8,7 @@
 //! a struct with named fields, for an enum of unit variants, or for an enum of
 //! structs, told apart by a `type` field.
 
-use std::collections::BTreeMap;
+use crate::dict::Dict;
 use std::fmt;
 
 use crate::error::Error;
@@ -195,12 +195,12 @@ impl ToJson for Nothing {
 }
 
 /// An object whose keys are data, such as counts by name.
-impl<T: FromJson> FromJson for BTreeMap<String, T> {
-    fn from_json(value: &Value) -> Result<BTreeMap<String, T>, DecodeError> {
+impl<T: FromJson> FromJson for Dict<String, T> {
+    fn from_json(value: &Value) -> Result<Dict<String, T>, DecodeError> {
         let Value::Object(map) = value else {
             return Err(DecodeError::new("expected an object"));
         };
-        let mut out = BTreeMap::new();
+        let mut out = Dict::new();
         for (key, item) in map {
             let item = T::from_json(item).map_err(|error| error.within(key))?;
             if out.insert(key.clone(), item).is_some() {
@@ -211,7 +211,7 @@ impl<T: FromJson> FromJson for BTreeMap<String, T> {
     }
 }
 
-impl<T: ToJson> ToJson for BTreeMap<String, T> {
+impl<T: ToJson> ToJson for Dict<String, T> {
     fn to_json(&self) -> Value {
         Value::Object(self.iter().map(|(key, item)| (key.clone(), item.to_json())).collect())
     }
@@ -606,7 +606,7 @@ mod tests {
     #[test]
     fn maps_and_tuples_round_trip() {
         let value = from_str(r#"{"a":[1,"x"],"b":[2,"y"]}"#).unwrap();
-        let map: BTreeMap<String, (i64, String)> = from_value(&value).unwrap();
+        let map: Dict<String, (i64, String)> = from_value(&value).unwrap();
         assert_eq!(map.get("b"), Some(&(2, "y".to_string())));
         assert_eq!(to_value(&map), value);
         assert!(from_value::<(i64, i64)>(&from_str("[1]").unwrap()).is_err());
