@@ -1,0 +1,28 @@
+// Copyright 2026 James Trefry
+// SPDX-License-Identifier: MIT
+
+//! What a [`Dict`] shares with Rust's maps.
+
+use crate::Dict;
+
+#[test]
+fn a_dict_acts_like_any_other_map() {
+    let mut one: Dict<String, i64> = [("b", 2), ("a", 1), ("b", 3)]
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value))
+        .collect();
+    assert_eq!(format!("{one:?}"), "{\"a\": 1, \"b\": 3}");
+    let mut two = Dict::default();
+    for (key, value) in &one {
+        two.insert(key.clone(), *value);
+    }
+    assert_eq!(one, two);
+    two.insert("b".to_string(), 4);
+    assert!(one != two);
+    two.remove("b");
+    assert!(one != two);
+    assert_eq!(one.keys().cloned().collect::<Vec<String>>(), ["a", "b"]);
+    assert_eq!(one.clone().into_iter().map(|(_, value)| value).sum::<i64>(), 4);
+    one.clear();
+    assert!(one.is_empty());
+}
