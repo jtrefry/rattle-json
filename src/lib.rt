@@ -7,17 +7,20 @@
 //!
 //! [`FromJson`] and [`ToJson`] decode and encode typed values, and
 //! `#[derive(FromJson, ToJson)]` writes them for plain structs and unit enums.
+//! [`Schema`] describes the same types as JSON Schema.
 
 #![dialect(Rust)]
 
 mod error;
 mod parse;
+mod schema;
 mod typed;
 mod value;
 mod write;
 
 pub use error::Error;
 pub use parse::{from_slice, from_str};
+pub use schema::{schema_enum, schema_field, schema_struct, Field, Schema, Types};
 pub use typed::{
     expect_fields, field, from_value, to_value, variant_name, DecodeError, FromJson, ToJson,
 };

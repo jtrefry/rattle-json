@@ -1,0 +1,274 @@
+// Copyright 2026 James Trefry
+// SPDX-License-Identifier: MIT
+
+//! Types that describe their own JSON, as JSON Schema.
+//!
+//! `#[derive(Schema)]` reads the same fields as the [`FromJson`](crate::FromJson)
+//! and [`ToJson`](crate::ToJson) derives, so the description cannot drift from
+//! what the program accepts. Doc comments become descriptions. Write a type's
+//! own doc comment below its `#[derive]`: the compiler hides one above it.
+
+use crate::{Map, Value};
+
+/// A type that can describe its JSON.
+pub trait Schema {
+    /// The schema of this type. Named types add themselves to `types` and
+    /// return a `$ref`.
+    fn schema(types: &mut Types) -> Value;
+
+    /// True when an object may leave out a field of this type.
+    fn may_be_absent() -> bool {
+        false
+    }
+}
+
+struct Named {
+    name: String,
+    /// The module that declares the type, to tell apart two with one name.
+    module: &'static str,
+    base: &'static str,
+    schema: Value,
+}
+
+/// Named schemas met so far, each kept once.
+pub struct Types {
+    named: Vec<Named>,
+}
+
+impl Types {
+    /// No schemas yet.
+    pub fn new() -> Types {
+        Types { named: Vec::new() }
+    }
+
+    /// Add the type `base` of `module` unless it is here, and return a `$ref`
+    /// to it. A second type with the same name becomes `Name2`.
+    pub fn define(&mut self, module: &'static str, base: &'static str, build: fn(&mut Types) -> Value) -> Value {
+        if let Some(found) = self.named.iter().find(|one| one.base == base && one.module == module) {
+            return reference(&found.name);
+        }
+        let same = self.named.iter().filter(|one| one.base == base).count();
+        let name = if same == 0 { base.to_string() } else { format!("{base}{}", same.saturating_add(1)) };
+        // Kept before it is built, so a type may hold itself.
+        let at = self.named.len();
+        self.named.push(Named { name: name.clone(), module, base, schema: Value::Null });
+        let schema = build(self);
+        if let Some(one) = self.named.get_mut(at) {
+            one.schema = schema;
+        }
+        reference(&name)
+    }
+
+    /// Every named schema, for `components.schemas` in OpenAPI.
+    pub fn into_map(self) -> Map {
+        self.named.into_iter().map(|one| (one.name, one.schema)).collect()
+    }
+}
+
+impl Default for Types {
+    fn default() -> Types {
+        Types::new()
+    }
+}
+
+fn reference(name: &str) -> Value {
+    object(vec![("$ref", text(&format!("#/components/schemas/{name}")))])
+}
+
+fn object(fields: Vec<(&str, Value)>) -> Value {
+    Value::Object(fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect())
+}
+
+fn text(value: &str) -> Value {
+    Value::String(value.to_string())
+}
+
+fn of_type(name: &str) -> Value {
+    object(vec![("type", text(name))])
+}
+
+fn describe(schema: &mut Value, docs: &[&str]) {
+    let lines: Vec<&str> = docs.iter().map(|line| line.trim()).filter(|line| !line.is_empty()).collect();
+    if let (Value::Object(fields), false) = (schema, lines.is_empty()) {
+        fields.push(("description".to_string(), Value::String(lines.join(" "))));
+    }
+}
+
+/// One field of a struct, for the derive.
+pub struct Field {
+    name: &'static str,
+    schema: Value,
+    required: bool,
+}
+
+/// Describe a field, for the derive.
+pub fn schema_field<T: Schema>(types: &mut Types, name: &'static str, docs: &[&str]) -> Field {
+    let mut schema = T::schema(types);
+    describe(&mut schema, docs);
+    Field { name, schema, required: !T::may_be_absent() }
+}
+
+/// Describe a struct, for the derive.
+pub fn schema_struct(docs: &[&str], fields: Vec<Field>) -> Value {
+    let required = fields.iter().filter(|field| field.required).map(|field| text(field.name)).collect();
+    let properties = fields.into_iter().map(|field| (field.name.to_string(), field.schema)).collect();
+    let mut schema = object(vec![
+        ("type", text("object")),
+        ("properties", Value::Object(properties)),
+        ("required", Value::Array(required)),
+        ("additionalProperties", Value::Bool(false)),
+    ]);
+    describe(&mut schema, docs);
+    schema
+}
+
+/// Describe an enum of unit variants, for the derive.
+pub fn schema_enum(docs: &[&str], variants: &[&str]) -> Value {
+    let mut schema = object(vec![
+        ("type", text("string")),
+        ("enum", Value::Array(variants.iter().map(|name| text(name)).collect())),
+    ]);
+    describe(&mut schema, docs);
+    schema
+}
+
+macro_rules! plain_schema {
+    ($($name:literal: $($ty:ty),+;)+) => {$($(
+        impl Schema for $ty {
+            fn schema(_types: &mut Types) -> Value {
+                of_type($name)
+            }
+        }
+    )+)+};
+}
+
+plain_schema! {
+    "boolean": bool;
+    "string": String, &str;
+    "integer": i64, i32, i16, i8, u64, u32, u16, u8, usize;
+    "number": f64;
+}
+
+/// Any JSON at all.
+impl Schema for Value {
+    fn schema(_types: &mut Types) -> Value {
+        Value::Object(Vec::new())
+    }
+}
+
+impl<T: Schema> Schema for Vec<T> {
+    fn schema(types: &mut Types) -> Value {
+        object(vec![("type", text("array")), ("items", T::schema(types))])
+    }
+}
+
+impl<T: Schema> Schema for Option<T> {
+    fn schema(types: &mut Types) -> Value {
+        object(vec![("anyOf", Value::Array(vec![T::schema(types), of_type("null")]))])
+    }
+
+    fn may_be_absent() -> bool {
+        true
+    }
+}
+
+/// The text of a doc comment, or nothing for another attribute.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! doc_line {
+    (doc = $text:literal) => { $text };
+    ($($other:tt)*) => { "" };
+}
+
+/// Derive [`Schema`] for a struct with named fields, or for an enum of unit
+/// variants. Doc comments on fields become descriptions, and so does the
+/// type's own when it is below the `#[derive]`.
+#[macro_export]
+macro_rules! Schema {
+    derive() (
+        $(#[$($meta:tt)*])*
+        $vis:vis struct $name:ident {
+            $($(#[$($field_meta:tt)*])* $field_vis:vis $field:ident : $ty:ty),* $(,)?
+        }
+    ) => {
+        impl $crate::Schema for $name {
+            fn schema(types: &mut $crate::Types) -> $crate::Value {
+                types.define(module_path!(), stringify!($name), |types| {
+                    let fields = vec![
+                        $($crate::schema_field::<$ty>(types, stringify!($field), &[$($crate::doc_line!($($field_meta)*)),*]),)*
+                    ];
+                    $crate::schema_struct(&[$($crate::doc_line!($($meta)*)),*], fields)
+                })
+            }
+        }
+    };
+    derive() (
+        $(#[$($meta:tt)*])*
+        $vis:vis enum $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident),* $(,)?
+        }
+    ) => {
+        impl $crate::Schema for $name {
+            fn schema(types: &mut $crate::Types) -> $crate::Value {
+                types.define(module_path!(), stringify!($name), |_types| {
+                    $crate::schema_enum(&[$($crate::doc_line!($($meta)*)),*], &[$(stringify!($variant)),*])
+                })
+            }
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{to_string, Schema};
+
+    #[derive(Schema)]
+    /// How hard it is.
+    enum Level {
+        Easy,
+        Hard,
+    }
+
+    #[derive(Schema)]
+    /// A thing to do.
+    struct Task {
+        /// What to do.
+        title: String,
+        level: Level,
+        note: Option<String>,
+        steps: Vec<Task>,
+    }
+
+    mod other {
+        #[derive(crate::Schema)]
+        pub struct Task {
+            pub done: bool,
+        }
+    }
+
+    #[test]
+    fn a_struct_describes_itself_once() {
+        let mut types = Types::new();
+        let first = Task::schema(&mut types);
+        assert_eq!(to_string(&first).unwrap(), r##"{"$ref":"#/components/schemas/Task"}"##);
+        assert_eq!(Task::schema(&mut types), first);
+        let all = Value::Object(types.into_map());
+        let task = to_string(all.get("Task").unwrap()).unwrap();
+        assert!(task.contains(r#""title":{"type":"string","description":"What to do."}"#), "{task}");
+        assert!(task.contains(r#""required":["title","level","steps"]"#), "{task}");
+        assert!(task.contains(r#""description":"A thing to do.""#), "{task}");
+        assert_eq!(
+            to_string(all.get("Level").unwrap()).unwrap(),
+            r#"{"type":"string","enum":["Easy","Hard"],"description":"How hard it is."}"#
+        );
+    }
+
+    #[test]
+    fn two_types_with_one_name_stay_apart() {
+        let mut types = Types::new();
+        Task::schema(&mut types);
+        let second = other::Task::schema(&mut types);
+        assert_eq!(to_string(&second).unwrap(), r##"{"$ref":"#/components/schemas/Task2"}"##);
+    }
+}

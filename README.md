@@ -45,6 +45,22 @@ let text = json::to_string(&json::to_value(&task))?;
 
 Decoding is strict. A struct refuses unknown and repeated keys, so a misspelled field fails instead of being ignored. A required field must be present. An `Option` field may be absent or `null`, and encodes `None` as `null`. Integers must be whole numbers in range for their type. A unit enum reads and writes its variant name as a string. The derives do not cover generic types, tuple structs, or enums with data: implement `FromJson` and `ToJson` by hand for those.
 
+### Schemas
+
+`#[derive(Schema)]` describes a type as JSON Schema, from the same fields the other derives read. `T::schema(&mut types)` returns a `$ref`, and `Types::into_map` gives every named schema for `components.schemas` in OpenAPI.
+
+```rust
+#[derive(FromJson, Schema)]
+/// A thing to do.
+struct NewTask {
+    /// What to do.
+    title: String,
+    note: Option<String>,
+}
+```
+
+Doc comments become descriptions. Write the type's own doc comment **below** the `#[derive]`: the compiler hides one above it from derives.
+
 ## Clone
 
 Develop on x86-64 Linux. Sibling clones under one parent folder are the local Bazel layout:
