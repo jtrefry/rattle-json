@@ -5,8 +5,10 @@
 //!
 //! [`FromJson`] reads a typed value out of a [`Value`]. [`ToJson`] builds a
 //! [`Value`] from a typed value. `#[derive(FromJson, ToJson)]` writes both for
-//! a struct with named fields, or for an enum of unit variants.
+//! a struct with named fields, for an enum of unit variants, or for an enum of
+//! structs, told apart by a `type` field.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::error::Error;
@@ -134,10 +136,16 @@ pub fn expect_fields(value: &Value, allowed: &[&str]) -> Result<(), DecodeError>
     Ok(())
 }
 
-/// The JSON name of a field: `type` for the Rattle field `r#type`. For the
-/// derives.
+/// The JSON name of a field or variant: `type` for the Rattle name `r#type`.
+/// The keywords that have no such form take a line after them: `self_` is
+/// `self`. For the derives.
 pub fn json_name(field: &'static str) -> &'static str {
-    field.strip_prefix("r#").unwrap_or(field)
+    match field {
+        "self_" => "self",
+        "super_" => "super",
+        "crate_" => "crate",
+        _ => field.strip_prefix("r#").unwrap_or(field),
+    }
 }
 
 /// Text of a unit enum variant, for the [`FromJson`] derive.
@@ -146,6 +154,102 @@ pub fn variant_name(value: &Value) -> Result<&str, DecodeError> {
         Value::String(text) => Ok(text.as_str()),
         _ => Err(DecodeError::new("expected a string")),
     }
+}
+
+/// Put the field `type` first in the object `inner`, for the [`ToJson`] derive.
+pub fn tagged(name: &str, inner: Value) -> Value {
+    let mut fields = vec![("type".to_string(), Value::String(name.to_string()))];
+    if let Value::Object(rest) = inner {
+        fields.extend(rest);
+    }
+    Value::Object(fields)
+}
+
+/// Take the field `type` off an object, for the [`FromJson`] derive.
+pub fn untagged(value: &Value) -> Result<(String, Value), DecodeError> {
+    let name: String = field(value, "type")?;
+    let Value::Object(map) = value else {
+        return Err(DecodeError::new("expected an object"));
+    };
+    if map.iter().filter(|(key, _)| key == "type").count() > 1 {
+        return Err(DecodeError::new("duplicate field").within("type"));
+    }
+    Ok((name, Value::Object(map.iter().filter(|(key, _)| key != "type").cloned().collect())))
+}
+
+/// The struct of a variant with nothing to say but its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Nothing {}
+
+impl FromJson for Nothing {
+    fn from_json(value: &Value) -> Result<Nothing, DecodeError> {
+        expect_fields(value, &[])?;
+        Ok(Nothing {})
+    }
+}
+
+impl ToJson for Nothing {
+    fn to_json(&self) -> Value {
+        Value::Object(Vec::new())
+    }
+}
+
+/// An object whose keys are data, such as counts by name.
+impl<T: FromJson> FromJson for BTreeMap<String, T> {
+    fn from_json(value: &Value) -> Result<BTreeMap<String, T>, DecodeError> {
+        let Value::Object(map) = value else {
+            return Err(DecodeError::new("expected an object"));
+        };
+        let mut out = BTreeMap::new();
+        for (key, item) in map {
+            let item = T::from_json(item).map_err(|error| error.within(key))?;
+            if out.insert(key.clone(), item).is_some() {
+                return Err(DecodeError::new("duplicate field").within(key));
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl<T: ToJson> ToJson for BTreeMap<String, T> {
+    fn to_json(&self) -> Value {
+        Value::Object(self.iter().map(|(key, item)| (key.clone(), item.to_json())).collect())
+    }
+}
+
+/// A tuple is an array of that length.
+macro_rules! tuple_json {
+    ($($count:literal: $($part:ident $at:tt),+;)+) => {$(
+        impl<$($part: FromJson),+> FromJson for ($($part,)+) {
+            fn from_json(value: &Value) -> Result<($($part,)+), DecodeError> {
+                let Value::Array(items) = value else {
+                    return Err(DecodeError::new("expected an array"));
+                };
+                if items.len() != $count {
+                    return Err(DecodeError::new(concat!("expected ", $count, " items")));
+                }
+                Ok(($(
+                    match items.get($at) {
+                        Some(item) => $part::from_json(item).map_err(|error| error.within_index($at))?,
+                        None => return Err(DecodeError::new("missing item").within_index($at)),
+                    },
+                )+))
+            }
+        }
+
+        impl<$($part: ToJson),+> ToJson for ($($part,)+) {
+            fn to_json(&self) -> Value {
+                Value::Array(vec![$(self.$at.to_json()),+])
+            }
+        }
+    )+};
+}
+
+tuple_json! {
+    2: A 0, B 1;
+    3: A 0, B 1, C 2;
+    4: A 0, B 1, C 2, D 3;
+    5: A 0, B 1, C 2, D 3, E 4;
 }
 
 impl FromJson for Value {
@@ -308,12 +412,14 @@ impl<T: ToJson> ToJson for Vec<T> {
     }
 }
 
-/// Derive [`FromJson`] for a struct with named fields, or for an enum of unit
-/// variants.
+/// Derive [`FromJson`] for a struct with named fields, for an enum of unit
+/// variants, or for an enum of structs.
 ///
 /// A struct decodes from an object with exactly its fields. Unknown and
 /// repeated keys are errors. `Option` fields may be absent or `null`. A unit
-/// enum decodes from the variant's name as a string.
+/// enum decodes from the variant's name as a string. An enum of structs, such
+/// as `enum Message { join(Join), leave(Nothing) }`, decodes from the struct's
+/// object with one more field, `type`, that names the variant.
 #[macro_export]
 macro_rules! FromJson {
     derive() (
@@ -340,20 +446,37 @@ macro_rules! FromJson {
         impl $crate::FromJson for $name {
             fn from_json(value: &$crate::Value) -> Result<$name, $crate::DecodeError> {
                 match $crate::variant_name(value)? {
-                    $(stringify!($variant) => Ok($name::$variant),)*
+                    $(name if name == $crate::json_name(stringify!($variant)) => Ok($name::$variant),)*
                     _ => Err($crate::DecodeError::new("unknown variant")),
+                }
+            }
+        }
+    };
+    derive() (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident($inner:ty)),* $(,)?
+        }
+    ) => {
+        impl $crate::FromJson for $name {
+            fn from_json(value: &$crate::Value) -> Result<$name, $crate::DecodeError> {
+                let (tag, rest) = $crate::untagged(value)?;
+                match tag.as_str() {
+                    $(name if name == $crate::json_name(stringify!($variant)) => <$inner as $crate::FromJson>::from_json(&rest).map($name::$variant),)*
+                    _ => Err($crate::DecodeError::new("unknown variant").within("type")),
                 }
             }
         }
     };
 }
 
-/// Derive [`ToJson`] for a struct with named fields, or for an enum of unit
-/// variants.
+/// Derive [`ToJson`] for a struct with named fields, for an enum of unit
+/// variants, or for an enum of structs.
 ///
 /// A struct encodes as an object with its fields in declared order. It may
 /// borrow, as `struct Note<'a> { text: &'a str }` does. `None`
-/// encodes as `null`. A unit enum encodes as the variant's name.
+/// encodes as `null`. A unit enum encodes as the variant's name. An enum of
+/// structs encodes as the struct, with the variant's name in `type`.
 #[macro_export]
 macro_rules! ToJson {
     derive() (
@@ -379,7 +502,21 @@ macro_rules! ToJson {
         impl $crate::ToJson for $name {
             fn to_json(&self) -> $crate::Value {
                 match self {
-                    $($name::$variant => $crate::Value::String(stringify!($variant).to_string()),)*
+                    $($name::$variant => $crate::Value::String($crate::json_name(stringify!($variant)).to_string()),)*
+                }
+            }
+        }
+    };
+    derive() (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident($inner:ty)),* $(,)?
+        }
+    ) => {
+        impl $crate::ToJson for $name {
+            fn to_json(&self) -> $crate::Value {
+                match self {
+                    $($name::$variant(inner) => $crate::tagged($crate::json_name(stringify!($variant)), $crate::ToJson::to_json(inner)),)*
                 }
             }
         }
@@ -435,6 +572,45 @@ mod tests {
     #[derive(Debug, PartialEq, FromJson, ToJson)]
     struct Message {
         r#type: String,
+        self_: Option<bool>,
+    }
+
+    #[derive(Debug, PartialEq, FromJson, ToJson)]
+    struct Step {
+        x: f64,
+    }
+
+    #[derive(Debug, PartialEq, FromJson, ToJson)]
+    #[allow(non_camel_case_types)]
+    enum Told {
+        step(Step),
+        rest(Nothing),
+        r#move(Step),
+    }
+
+    #[test]
+    fn an_enum_of_structs_names_its_variant_in_type() {
+        for (told, text) in [
+            (Told::step(Step { x: 1.5 }), r#"{"type":"step","x":1.5}"#),
+            (Told::rest(Nothing {}), r#"{"type":"rest"}"#),
+            (Told::r#move(Step { x: 2.5 }), r#"{"type":"move","x":2.5}"#),
+        ] {
+            assert_eq!(to_string(&to_value(&told)).unwrap(), text);
+            assert_eq!(from_value::<Told>(&from_str(text).unwrap()).unwrap(), told);
+        }
+        for bad in [r#"{"x":1}"#, r#"{"type":"fly"}"#, r#"{"type":"rest","x":1}"#, r#"{"type":"step"}"#, r#""step""#] {
+            assert!(from_value::<Told>(&from_str(bad).unwrap()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn maps_and_tuples_round_trip() {
+        let value = from_str(r#"{"a":[1,"x"],"b":[2,"y"]}"#).unwrap();
+        let map: BTreeMap<String, (i64, String)> = from_value(&value).unwrap();
+        assert_eq!(map.get("b"), Some(&(2, "y".to_string())));
+        assert_eq!(to_value(&map), value);
+        assert!(from_value::<(i64, i64)>(&from_str("[1]").unwrap()).is_err());
+        assert!(from_value::<(i64, i64)>(&from_str("[1,2,3]").unwrap()).is_err());
     }
 
     #[derive(ToJson)]
@@ -449,9 +625,9 @@ mod tests {
 
     #[test]
     fn a_field_may_be_named_by_a_keyword() {
-        let message: Message = from_value(&from_str(r#"{"type":"join"}"#).unwrap()).unwrap();
+        let message: Message = from_value(&from_str(r#"{"type":"join","self":true}"#).unwrap()).unwrap();
         assert_eq!(message.r#type, "join");
-        assert_eq!(to_string(&to_value(&message)).unwrap(), r#"{"type":"join"}"#);
+        assert_eq!(to_string(&to_value(&message)).unwrap(), r#"{"type":"join","self":true}"#);
     }
 
     #[test]
