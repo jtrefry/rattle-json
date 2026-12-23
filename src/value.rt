@@ -17,6 +17,7 @@ pub enum Number {
 
 impl Number {
     /// Integer value, if this number is an `i64`.
+    #[never_panics]
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Number::I64(value) => Some(*value),
@@ -44,6 +45,7 @@ pub enum Value {
 
 impl Value {
     /// Object field, if this value is an object.
+    #[never_panics]
     pub fn get(&self, key: &str) -> Option<&Value> {
         match self {
             Value::Object(map) => map
@@ -55,6 +57,7 @@ impl Value {
     }
 
     /// Bool, if this value is a bool.
+    #[never_panics]
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Value::Bool(value) => Some(*value),
@@ -63,6 +66,7 @@ impl Value {
     }
 
     /// String, if this value is a string.
+    #[never_panics]
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Value::String(value) => Some(value.as_str()),
