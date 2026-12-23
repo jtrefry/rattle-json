@@ -13,6 +13,8 @@
 #![never_panics]
 
 mod dict;
+#[cfg(test)]
+mod dict_tests;
 mod error;
 mod parse;
 mod schema;

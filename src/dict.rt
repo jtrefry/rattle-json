@@ -11,6 +11,8 @@
 use std::clone::ExactClone;
 use std::collections::{OrdKey, OrdQuery};
 use std::collections::btree_map::{self, BTreeMap};
+use std::fmt::{self, Debug, Formatter};
+use std::lang::rust::LoosePartialEq;
 
 /// A map in the order of its keys. No method panics.
 #[keyed_by(Ord)]
@@ -77,6 +79,16 @@ impl<K: Ord + ExactClone + Drop, V: Drop> Dict<K, V> {
         self.map.entry(key).or_insert(value)
     }
 
+    /// Take out every entry.
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
+
+    /// Each key, in order.
+    pub fn keys(&self) -> btree_map::Keys<'_, K, V> {
+        self.map.keys()
+    }
+
     /// Each key and value, in order.
     pub fn iter(&self) -> btree_map::Iter<'_, K, V> {
         self.map.iter()
@@ -85,5 +97,72 @@ impl<K: Ord + ExactClone + Drop, V: Drop> Dict<K, V> {
     /// Each value, in the order of the keys.
     pub fn values(&self) -> btree_map::Values<'_, K, V> {
         self.map.values()
+    }
+}
+
+impl<K: Ord + ExactClone + Drop, V: Drop> Default for Dict<K, V> {
+    fn default() -> Dict<K, V> {
+        Dict::new()
+    }
+}
+
+impl<'a, K: Ord + ExactClone + Drop, V: Drop> IntoIterator for &'a Dict<K, V> {
+    type Item = (&'a K, &'a V);
+    type IntoIter = btree_map::Iter<'a, K, V>;
+
+    fn into_iter(self) -> btree_map::Iter<'a, K, V> {
+        self.map.iter()
+    }
+}
+
+impl<K: Ord + ExactClone + Drop, V: Drop> IntoIterator for Dict<K, V> {
+    type Item = (K, V);
+    type IntoIter = btree_map::IntoIter<K, V>;
+
+    fn into_iter(self) -> btree_map::IntoIter<K, V> {
+        let Dict { map } = self;
+        map.into_iter()
+    }
+}
+
+impl<K: Ord + ExactClone + Drop, V: Drop> FromIterator<(K, V)> for Dict<K, V> {
+    /// A key given twice keeps its last value.
+    #[partial]
+    #[never_panics]
+    fn from_iter<I>(items: I) -> Dict<K, V>
+    where
+        I: IntoIterator<Item = (K, V)> + Drop,
+        I::IntoIter: Drop,
+    {
+        let mut out = Dict::new();
+        for (key, value) in items {
+            out.insert(key, value);
+        }
+        out
+    }
+}
+
+impl<K: Ord + ExactClone + Debug, V: Debug> Debug for Dict<K, V> {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(self.map.iter()).finish()
+    }
+}
+
+/// `==`, as Rust's maps have it.
+impl<K: Ord + ExactClone + LoosePartialEq, V: LoosePartialEq> LoosePartialEq for Dict<K, V> {
+    #[partial]
+    fn eq(&self, other: &Dict<K, V>) -> bool {
+        if self.map.len() != other.map.len() {
+            return false;
+        }
+        let mut theirs = other.map.iter();
+        for (key, value) in self.map.iter() {
+            let Some((other_key, other_value)) = theirs.next() else { return false };
+            if !LoosePartialEq::eq(key, other_key) || !LoosePartialEq::eq(value, other_value) {
+                return false;
+            }
+        }
+        true
     }
 }
