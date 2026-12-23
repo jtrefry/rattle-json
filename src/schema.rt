@@ -8,7 +8,7 @@
 //! what the program accepts. Doc comments become descriptions. Write a type's
 //! own doc comment below its `#[derive]`: the compiler hides one above it.
 
-use std::collections::BTreeMap;
+use crate::dict::Dict;
 
 use crate::{Map, Nothing, Number, Value};
 
@@ -47,7 +47,10 @@ impl Types {
 
     /// Add the type `base` of `module` unless it is here, and return a `$ref`
     /// to it. A second type with the same name becomes `Name2`.
-    pub fn define(&mut self, module: &'static str, base: &'static str, build: fn(&mut Types) -> Value) -> Value {
+    pub fn define<F>(&mut self, module: &'static str, base: &'static str, build: F) -> Value
+    where
+        F: FnOnce(&mut Types) -> Value,
+    {
         if let Some(found) = self.named.iter().find(|one| one.base == base && one.module == module && one.tag.is_none()) {
             return reference(&found.name);
         }
@@ -278,7 +281,7 @@ impl Schema for Nothing {
     }
 }
 
-impl<T: Schema> Schema for BTreeMap<String, T> {
+impl<T: Schema> Schema for Dict<String, T> {
     fn schema(types: &mut Types) -> Value {
         object(vec![("type", text("object")), ("additionalProperties", T::schema(types))])
     }
@@ -453,7 +456,7 @@ mod tests {
     struct Step {
         x: f64,
         by: Option<(i64, String)>,
-        seen: BTreeMap<String, i64>,
+        seen: Dict<String, i64>,
     }
 
     #[derive(Schema)]
