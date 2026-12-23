@@ -195,7 +195,7 @@ macro_rules! Schema {
             fn schema(types: &mut $crate::Types) -> $crate::Value {
                 types.define(module_path!(), stringify!($name), |types| {
                     let fields = vec![
-                        $($crate::schema_field::<$ty>(types, stringify!($field), &[$($crate::doc_line!($($field_meta)*)),*]),)*
+                        $($crate::schema_field::<$ty>(types, $crate::json_name(stringify!($field)), &[$($crate::doc_line!($($field_meta)*)),*]),)*
                     ];
                     $crate::schema_struct(&[$($crate::doc_line!($($meta)*)),*], fields)
                 })

@@ -22,7 +22,7 @@ pub use error::Error;
 pub use parse::{from_slice, from_str};
 pub use schema::{schema_enum, schema_field, schema_struct, Field, Schema, Types};
 pub use typed::{
-    expect_fields, field, from_value, to_value, variant_name, DecodeError, FromJson, ToJson,
+    expect_fields, field, from_value, json_name, to_value, variant_name, DecodeError, FromJson, ToJson,
 };
 pub use value::{Map, Number, Value};
 pub use write::{to_string, to_vec};
