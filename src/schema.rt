@@ -60,8 +60,8 @@ impl Types {
     }
 
     /// Every named schema, for `components.schemas` in OpenAPI.
-    pub fn into_map(self) -> Map {
-        self.named.into_iter().map(|one| (one.name, one.schema)).collect()
+    pub fn to_map(&self) -> Map {
+        self.named.iter().map(|one| (one.name.clone(), one.schema.clone())).collect()
     }
 }
 
@@ -253,7 +253,7 @@ mod tests {
         let first = Task::schema(&mut types);
         assert_eq!(to_string(&first).unwrap(), r##"{"$ref":"#/components/schemas/Task"}"##);
         assert_eq!(Task::schema(&mut types), first);
-        let all = Value::Object(types.into_map());
+        let all = Value::Object(types.to_map());
         let task = to_string(all.get("Task").unwrap()).unwrap();
         assert!(task.contains(r#""title":{"type":"string","description":"What to do."}"#), "{task}");
         assert!(task.contains(r#""required":["title","level","steps"]"#), "{task}");

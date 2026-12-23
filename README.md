@@ -47,7 +47,7 @@ Decoding is strict. A struct refuses unknown and repeated keys, so a misspelled 
 
 ### Schemas
 
-`#[derive(Schema)]` describes a type as JSON Schema, from the same fields the other derives read. `T::schema(&mut types)` returns a `$ref`, and `Types::into_map` gives every named schema for `components.schemas` in OpenAPI.
+`#[derive(Schema)]` describes a type as JSON Schema, from the same fields the other derives read. `T::schema(&mut types)` returns a `$ref`, and `Types::to_map` gives every named schema for `components.schemas` in OpenAPI.
 
 ```rust
 #[derive(FromJson, Schema)]
