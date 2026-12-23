@@ -43,7 +43,22 @@ let task: Task = json::from_value(&json::from_str(text)?)?;
 let text = json::to_string(&json::to_value(&task))?;
 ```
 
-Decoding is strict. A struct refuses unknown and repeated keys, so a misspelled field fails instead of being ignored. A required field must be present. An `Option` field may be absent or `null`, and encodes `None` as `null`. A field named by a keyword is written `r#type`, and is `type` in the JSON. Integers must be whole numbers in range for their type. A unit enum reads and writes its variant name as a string. The derives do not cover generic types, tuple structs, or enums with data: implement `FromJson` and `ToJson` by hand for those.
+Decoding is strict. A struct refuses unknown and repeated keys, so a misspelled field fails instead of being ignored. A required field must be present. An `Option` field may be absent or `null`, and encodes `None` as `null`. A field named by a keyword is written `r#type`, and is `type` in the JSON. `self` has no such form in Rattle: write `self_`. Integers must be whole numbers in range for their type. A unit enum reads and writes its variant name as a string. The derives do not cover generic types, tuple structs, or enums with data: implement `FromJson` and `ToJson` by hand for those.
+
+### Messages
+
+An enum of structs is one JSON object with a field `type` that names the variant, for messages of several kinds. `Nothing` is the struct of a variant that has no fields of its own.
+
+```rust
+#[derive(FromJson, ToJson, Schema)]
+#[allow(non_camel_case_types)]
+enum ToServer {
+    say(Say),       // {"type":"say","text":"hello"}
+    leave(Nothing), // {"type":"leave"}
+}
+```
+
+A `BTreeMap<String, T>` is an object whose keys are data, and a tuple is an array of its length.
 
 ### Schemas
 
@@ -60,6 +75,8 @@ struct NewTask {
 ```
 
 Doc comments become descriptions. Write the type's own doc comment **below** the `#[derive]`: the compiler hides one above it from derives.
+
+To test JSON that a program writes by hand, `types.check(&schema, &value)` says what is wrong with it, such as `$.steps[2]: missing title`.
 
 ## Clone
 

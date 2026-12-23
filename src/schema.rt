@@ -8,7 +8,9 @@
 //! what the program accepts. Doc comments become descriptions. Write a type's
 //! own doc comment below its `#[derive]`: the compiler hides one above it.
 
-use crate::{Map, Value};
+use std::collections::BTreeMap;
+
+use crate::{Map, Nothing, Number, Value};
 
 /// A type that can describe its JSON.
 pub trait Schema {
@@ -27,6 +29,8 @@ struct Named {
     /// The module that declares the type, to tell apart two with one name.
     module: &'static str,
     base: &'static str,
+    /// The `type` this one carries, as a variant of an enum of structs.
+    tag: Option<&'static str>,
     schema: Value,
 }
 
@@ -44,19 +48,105 @@ impl Types {
     /// Add the type `base` of `module` unless it is here, and return a `$ref`
     /// to it. A second type with the same name becomes `Name2`.
     pub fn define(&mut self, module: &'static str, base: &'static str, build: fn(&mut Types) -> Value) -> Value {
-        if let Some(found) = self.named.iter().find(|one| one.base == base && one.module == module) {
+        if let Some(found) = self.named.iter().find(|one| one.base == base && one.module == module && one.tag.is_none()) {
             return reference(&found.name);
         }
-        let same = self.named.iter().filter(|one| one.base == base).count();
-        let name = if same == 0 { base.to_string() } else { format!("{base}{}", same.saturating_add(1)) };
+        let name = self.free_name(base);
         // Kept before it is built, so a type may hold itself.
         let at = self.named.len();
-        self.named.push(Named { name: name.clone(), module, base, schema: Value::Null });
+        self.named.push(Named { name: name.clone(), module, base, tag: None, schema: Value::Null });
         let schema = build(self);
         if let Some(one) = self.named.get_mut(at) {
             one.schema = schema;
         }
         reference(&name)
+    }
+
+    fn free_name(&self, base: &str) -> String {
+        let same = self.named.iter().filter(|one| one.base == base).count();
+        if same == 0 { base.to_string() } else { format!("{base}{}", same.saturating_add(1)) }
+    }
+
+    fn find(&self, schema: &Value) -> Option<&Named> {
+        let path = schema.get("$ref").and_then(Value::as_str)?;
+        let name = path.rsplit('/').next()?;
+        self.named.iter().find(|one| one.name == name)
+    }
+
+    /// The first thing wrong with `value` as a `schema` from these types, such
+    /// as `$.steps[2]: missing title`. For tests: decoding with
+    /// [`FromJson`](crate::FromJson) is what checks a request.
+    pub fn check(&self, schema: &Value, value: &Value) -> Result<(), String> {
+        self.check_at(schema, value, "$")
+    }
+
+    fn check_at(&self, schema: &Value, value: &Value, at: &str) -> Result<(), String> {
+        if schema.get("$ref").is_some() {
+            let named = self.find(schema).ok_or_else(|| format!("{at}: a type that is not here"))?;
+            return self.check_at(&named.schema, value, at);
+        }
+        if let Some(Value::Array(choices)) = schema.get("anyOf") {
+            // Of structs told apart by `type`, only one is worth explaining.
+            let meant = choices.iter().find(|choice| {
+                let choice = self.find(choice).map_or(*choice, |named| &named.schema);
+                let tag = choice.get("properties").and_then(|fields| fields.get("type")).and_then(|tag| tag.get("enum"));
+                match (tag, value.get("type")) {
+                    (Some(Value::Array(names)), Some(name)) => names.contains(name),
+                    _ => false,
+                }
+            });
+            return match meant {
+                Some(choice) => self.check_at(choice, value, at),
+                None if choices.iter().any(|choice| self.check_at(choice, value, at).is_ok()) => Ok(()),
+                None => Err(format!("{at}: fits no choice")),
+            };
+        }
+        if let Some(Value::Array(names)) = schema.get("enum") {
+            return if names.contains(value) { Ok(()) } else { Err(format!("{at}: not one of the names")) };
+        }
+        let Some(kind) = schema.get("type").and_then(Value::as_str) else { return Ok(()) };
+        match (kind, value) {
+            ("object", Value::Object(map)) => {
+                let fields = schema.get("properties");
+                for (name, item) in map {
+                    let inner = fields.and_then(|fields| fields.get(name)).or(schema.get("additionalProperties"));
+                    match inner {
+                        Some(Value::Bool(false)) => return Err(format!("{at}: unknown field {name}")),
+                        Some(inner) => self.check_at(inner, item, &format!("{at}.{name}"))?,
+                        None => {}
+                    }
+                }
+                if let Some(Value::Array(required)) = schema.get("required") {
+                    for name in required.iter().filter_map(Value::as_str) {
+                        if value.get(name).is_none() {
+                            return Err(format!("{at}: missing {name}"));
+                        }
+                    }
+                }
+                Ok(())
+            }
+            ("array", Value::Array(items)) => {
+                if let Some(Value::Array(parts)) = schema.get("prefixItems") {
+                    if parts.len() != items.len() {
+                        return Err(format!("{at}: expected {} items", parts.len()));
+                    }
+                    for (index, (part, item)) in parts.iter().zip(items).enumerate() {
+                        self.check_at(part, item, &format!("{at}[{index}]"))?;
+                    }
+                } else if let Some(inner) = schema.get("items") {
+                    for (index, item) in items.iter().enumerate() {
+                        self.check_at(inner, item, &format!("{at}[{index}]"))?;
+                    }
+                }
+                Ok(())
+            }
+            ("string", Value::String(_))
+            | ("boolean", Value::Bool(_))
+            | ("null", Value::Null)
+            | ("number", Value::Number(_))
+            | ("integer", Value::Number(Number::I64(_))) => Ok(()),
+            _ => Err(format!("{at}: expected {kind}")),
+        }
     }
 
     /// Every named schema, for `components.schemas` in OpenAPI.
@@ -132,6 +222,86 @@ pub fn schema_enum(docs: &[&str], variants: &[&str]) -> Value {
     schema
 }
 
+/// Describe an enum of structs, for the derive.
+pub fn schema_choice(docs: &[&str], choices: Vec<Value>) -> Value {
+    let mut schema = object(vec![("anyOf", Value::Array(choices))]);
+    describe(&mut schema, docs);
+    schema
+}
+
+/// Describe the struct of the variant `tag`, for the derive. A struct used
+/// only here keeps its name, with `type` as one of its fields.
+pub fn schema_variant<T: Schema>(types: &mut Types, tag: &'static str) -> Value {
+    let before = types.named.len();
+    let plain = T::schema(types);
+    let Some(at) = types.find(&plain).and_then(|found| types.named.iter().position(|one| one.name == found.name)) else {
+        return with_tag(&plain, tag);
+    };
+    let Some(one) = types.named.get_mut(at) else { return plain };
+    let schema = with_tag(&one.schema, tag);
+    if at >= before {
+        one.schema = schema;
+        one.tag = Some(tag);
+        return plain;
+    }
+    let (module, base) = (one.module, one.base);
+    let known = types.named.iter().find(|one| one.base == base && one.module == module && one.tag == Some(tag));
+    if let Some(known) = known {
+        return reference(&known.name);
+    }
+    let name = types.free_name(base);
+    types.named.push(Named { name: name.clone(), module, base, tag: Some(tag), schema });
+    reference(&name)
+}
+
+/// `schema`, an object's, with a field `type` that is always `tag`.
+fn with_tag(schema: &Value, tag: &str) -> Value {
+    let Value::Object(parts) = schema else { return schema.clone() };
+    let mut parts = parts.clone();
+    for (name, part) in parts.iter_mut() {
+        match (name.as_str(), part) {
+            ("properties", Value::Object(fields)) => {
+                let kind = object(vec![("type", text("string")), ("enum", Value::Array(vec![text(tag)]))]);
+                fields.insert(0, ("type".to_string(), kind));
+            }
+            ("required", Value::Array(names)) => names.insert(0, text("type")),
+            _ => {}
+        }
+    }
+    Value::Object(parts)
+}
+
+/// Not named, since it has nothing to name.
+impl Schema for Nothing {
+    fn schema(_types: &mut Types) -> Value {
+        schema_struct(&[], Vec::new())
+    }
+}
+
+impl<T: Schema> Schema for BTreeMap<String, T> {
+    fn schema(types: &mut Types) -> Value {
+        object(vec![("type", text("object")), ("additionalProperties", T::schema(types))])
+    }
+}
+
+macro_rules! tuple_schema {
+    ($($($part:ident),+;)+) => {$(
+        impl<$($part: Schema),+> Schema for ($($part,)+) {
+            fn schema(types: &mut Types) -> Value {
+                let parts = vec![$($part::schema(types)),+];
+                object(vec![("type", text("array")), ("prefixItems", Value::Array(parts)), ("items", Value::Bool(false))])
+            }
+        }
+    )+};
+}
+
+tuple_schema! {
+    A, B;
+    A, B, C;
+    A, B, C, D;
+    A, B, C, D, E;
+}
+
 macro_rules! plain_schema {
     ($($name:literal: $($ty:ty),+;)+) => {$($(
         impl Schema for $ty {
@@ -180,8 +350,8 @@ macro_rules! doc_line {
     ($($other:tt)*) => { "" };
 }
 
-/// Derive [`Schema`] for a struct with named fields, or for an enum of unit
-/// variants. Doc comments on fields become descriptions, and so does the
+/// Derive [`Schema`] for a struct with named fields, for an enum of unit
+/// variants, or for an enum of structs told apart by `type`. Doc comments on fields become descriptions, and so does the
 /// type's own when it is below the `#[derive]`.
 #[macro_export]
 macro_rules! Schema {
@@ -211,7 +381,22 @@ macro_rules! Schema {
         impl $crate::Schema for $name {
             fn schema(types: &mut $crate::Types) -> $crate::Value {
                 types.define(module_path!(), stringify!($name), |_types| {
-                    $crate::schema_enum(&[$($crate::doc_line!($($meta)*)),*], &[$(stringify!($variant)),*])
+                    $crate::schema_enum(&[$($crate::doc_line!($($meta)*)),*], &[$($crate::json_name(stringify!($variant))),*])
+                })
+            }
+        }
+    };
+    derive() (
+        $(#[$($meta:tt)*])*
+        $vis:vis enum $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident($inner:ty)),* $(,)?
+        }
+    ) => {
+        impl $crate::Schema for $name {
+            fn schema(types: &mut $crate::Types) -> $crate::Value {
+                types.define(module_path!(), stringify!($name), |types| {
+                    let choices = vec![$($crate::schema_variant::<$inner>(types, $crate::json_name(stringify!($variant)))),*];
+                    $crate::schema_choice(&[$($crate::doc_line!($($meta)*)),*], choices)
                 })
             }
         }
@@ -262,6 +447,46 @@ mod tests {
             to_string(all.get("Level").unwrap()).unwrap(),
             r#"{"type":"string","enum":["Easy","Hard"],"description":"How hard it is."}"#
         );
+    }
+
+    #[derive(Schema)]
+    struct Step {
+        x: f64,
+        by: Option<(i64, String)>,
+        seen: BTreeMap<String, i64>,
+    }
+
+    #[derive(Schema)]
+    #[allow(non_camel_case_types)]
+    enum Told {
+        step(Step),
+        rest(Nothing),
+    }
+
+    #[test]
+    fn an_enum_of_structs_is_told_apart_by_type() {
+        let mut types = Types::new();
+        let told = Told::schema(&mut types);
+        let all = Value::Object(types.to_map());
+        let step = to_string(all.get("Step").unwrap()).unwrap();
+        assert!(step.starts_with(r#"{"type":"object","properties":{"type":{"type":"string","enum":["step"]},"x""#), "{step}");
+        assert!(step.contains(r#""required":["type","x","seen"]"#), "{step}");
+        // The same struct on its own is another type.
+        assert_eq!(to_string(&Step::schema(&mut types)).unwrap(), r##"{"$ref":"#/components/schemas/Step2"}"##);
+        let check = |text: &str| types.check(&told, &crate::from_str(text).unwrap());
+        assert_eq!(check(r#"{"type":"step","x":1,"seen":{"a":1}}"#), Ok(()));
+        assert_eq!(check(r#"{"type":"step","x":1,"seen":{},"by":[1,"a"]}"#), Ok(()));
+        assert_eq!(check(r#"{"type":"rest"}"#), Ok(()));
+        for (bad, why) in [
+            (r#"{"type":"step","seen":{}}"#, "$: missing x"),
+            (r#"{"type":"step","x":"1","seen":{}}"#, "$.x: expected number"),
+            (r#"{"type":"step","x":1,"seen":{"a":1.5}}"#, "$.seen.a: expected integer"),
+            (r#"{"type":"step","x":1,"seen":{},"by":[1]}"#, "$.by: fits no choice"),
+            (r#"{"type":"rest","x":1}"#, "$: unknown field x"),
+            (r#"{"type":"fly"}"#, "$: fits no choice"),
+        ] {
+            assert_eq!(check(bad), Err(why.to_string()), "{bad}");
+        }
     }
 
     #[test]
