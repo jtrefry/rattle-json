@@ -1,0 +1,38 @@
+// Copyright 2026 James Trefry
+// SPDX-License-Identifier: MIT
+
+//! The program in README.md.
+
+#![dialect(Rust)]
+#![never_panics]
+
+use std::io::{stdout, Write};
+
+use json::{from_str, from_value, to_string, to_value, DecodeError, FromJson, ToJson};
+
+#[derive(FromJson, ToJson)]
+struct Task {
+    title: String,
+    done: bool,
+    tags: Vec<String>,
+}
+
+fn finish(text: &str) -> Result<String, DecodeError> {
+    let mut task: Task = from_value(&from_str(text)?)?;
+    task.done = true;
+    Ok(to_string(&to_value(&task))?)
+}
+
+fn main() {
+    for text in [
+        r#"{"title":"pack water","done":false,"tags":["hike"]}"#,
+        r#"{"title":"pack water","done":false,"tags":["hike",7]}"#,
+        r#"{"title":"pack water","dome":false,"tags":[]}"#,
+    ] {
+        let line = match finish(text) {
+            Ok(text) => text,
+            Err(error) => format!("refused: {error}"),
+        };
+        let _ = stdout().write_all(format!("{line}\n").as_bytes());
+    }
+}
