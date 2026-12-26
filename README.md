@@ -5,7 +5,7 @@
 <h1 align="center">rattle-json</h1>
 
 <p align="center">
-  <b>JSON for <a href="https://github.com/anthropics/rattle">Rattle</a>, read straight into your own types.</b>
+  <b>Turns JSON into your own <a href="https://github.com/anthropics/rattle">Rattle</a> types, and back.</b>
 </p>
 
 <p align="center">
