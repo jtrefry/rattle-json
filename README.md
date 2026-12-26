@@ -16,14 +16,26 @@
 </p>
 
 <p align="center">
-  <a href="#an-example">Example</a> · <a href="#what-goes-wrong-and-what-you-hear">Errors</a> · <a href="#reference">Reference</a> · <a href="#try-it">Try it</a>
+  <a href="#the-design">The design</a> · <a href="#an-example">Example</a> · <a href="#what-is-included">What is included</a> · <a href="#add-it-to-your-app">Add it to your app</a> · <a href="https://github.com/jtrefry/rattle-framework">All libraries</a>
 </p>
 
-Describe your data once, as a struct. From that one description you get a reader, a writer, and a JSON Schema, and a message that names the exact field when something does not fit.
+## The design
 
-**Building an app?** Start one level up, where more is done for you: [rattle-web](https://github.com/jtrefry/rattle-web) for websites and web apps, or [rattle-tiny-api](https://github.com/jtrefry/rattle-tiny-api) for JSON APIs. They are frameworks for building with AI, where the compiler checks the work, and this library is one of their parts. Use it directly for something of your own.
+You describe your data as a normal type, and add `FromJson` and `ToJson` to its `#[derive]` line. The library then writes the code that turns JSON into that type, and the type into JSON.
+
+Reading is strict. If the JSON does not match your type exactly, you get an error that says where the problem is.
+
+**Building an app?** Start with a framework: [rattle-web](https://github.com/jtrefry/rattle-web) for websites, or [rattle-tiny-api](https://github.com/jtrefry/rattle-tiny-api) for JSON APIs. This library is one of the parts they are built from, and you can also use it on its own.
+
+## Why it is built this way
+
+Most data that enters an app is JSON from a browser or another program, and you cannot trust it. Checking every field by hand is slow, and it is easy to forget one. With a type, the check is always there.
+
+It is strict because small mistakes are otherwise hard to find. If someone sends `dome` instead of `done`, many libraries ignore the unknown field, and nobody notices. This one refuses it and names the field.
 
 ## An example
+
+This program marks a task as done. The second and third inputs contain mistakes.
 
 ```rust
 #![dialect(Rust)]
@@ -71,38 +83,41 @@ refused: $.dome: unknown field
 
 CI builds this program on every change, and the compiler proves that it cannot panic.
 
-## What goes wrong, and what you hear
+## What is included
 
-Reading is strict, so mistakes show up where they are made:
-
-| The JSON has | What happens |
+| Name | What it does |
 |---|---|
-| A misspelled field | Refused by name. It is not quietly ignored |
-| The same field twice | Refused |
-| A required field missing | Refused by name. Only an `Option` may be left out |
-| The wrong type, deep inside | The path says where: `$.tags[1]: expected a string` |
-| A number that does not fit the type | Refused. It is never cut down to size |
-| Something that is not JSON | A short reason |
+| `from_str`, `from_slice` | Reads text or bytes into a `Value`, which can hold any JSON |
+| `from_value::<T>` | Turns a `Value` into your own type. The error says where the problem is |
+| `to_value`, then `to_string` or `to_vec` | Turns your own type into JSON |
+| `Value`, `Number`, `Map` | JSON of any shape. Read it with `get`, `as_str`, `as_bool` and `as_i64` |
+| `Dict<String, T>` | An object whose keys are data, such as names of players |
+| `FromJson`, `ToJson`, `Schema` | The traits that `#[derive]` implements for your types |
 
-## Reference
+The names follow Rust's [`serde_json`](https://docs.rs/serde_json) where possible.
 
-The public names follow the Rust [`serde_json`](https://docs.rs/serde_json) crate where they fit.
+## What happens when the JSON is wrong
 
-| Take | To get |
+| Problem | What you get |
 |---|---|
-| `from_str`, `from_slice` | A `Value` from text or bytes |
-| `from_value::<T>` | Your own type from a `Value`, or a `DecodeError` with the path |
-| `to_value`, then `to_string` or `to_vec` | JSON from your own type |
-| `Value`, `Number`, `Map` | JSON of any shape. `get`, `as_str`, `as_bool`, and `as_i64` read it |
-| `Dict<String, T>` | An object whose keys are data |
+| A misspelled field | An error with the field's name |
+| The same field twice | An error |
+| A required field is missing | An error with the field's name. Only an `Option` can be left out |
+| The wrong type, even deep inside | An error with its position, such as `$.tags[1]: expected a string` |
+| A number that does not fit the type | An error. The number is never cut down to fit |
+| Text that is not JSON | An error with a short reason |
 
-`FromJson` and `ToJson` cover `Value`, `bool`, `String`, integers, `f64`, `Option<T>`, `Vec<T>`, and tuples, which are arrays of their length. Derive them for a struct with named fields, an enum of plain names, or an enum of structs. For generic types and tuple structs, implement them by hand with `field`, `expect_fields`, and `variant_name`.
+## Which types you can use
 
-An `Option` that is `None` is written as `null`. A field named by a keyword is written `r#type`, and is `type` in the JSON. `self` has no such form in Rattle: write `self_`.
+- `bool`, `String`, whole numbers, `f64`, `Option<T>`, `Vec<T>`, tuples (as JSON arrays) and `Value`
+- Your own structs with named fields, enums of plain names, and enums of structs
+- For generic types and tuple structs, `#[derive]` does not work. Implement the traits yourself, with the help of `field`, `expect_fields` and `variant_name`
 
-### Messages
+An `Option` that is `None` is written as `null`. If a field's name is a Rust keyword, write it as `r#type`, and it is `type` in the JSON. The only exception is `self`, which has to be `self_`.
 
-An enum of structs is one JSON object with a field `type` that names the variant, for messages of several kinds. `Nothing` is the struct of a variant that has no fields of its own.
+## Messages of several kinds
+
+Use an enum of structs when one connection carries different kinds of messages. The JSON has a field named `type` that says which kind it is. Use `Nothing` for a message without any data.
 
 ```rust
 #[derive(FromJson, ToJson, Schema)]
@@ -113,9 +128,9 @@ enum ToServer {
 }
 ```
 
-### Schemas
+## Schemas
 
-`#[derive(Schema)]` describes a type as JSON Schema, from the same fields the other derives read. `T::schema(&mut types)` returns a `$ref`, and `Types::to_map` gives every named schema for `components.schemas` in OpenAPI.
+A JSON Schema is a description of your type that other programs can read. OpenAPI documents use it, for example. Add `Schema` to the `#[derive]` line to generate it:
 
 ```rust
 #[derive(FromJson, Schema)]
@@ -127,50 +142,21 @@ struct NewTask {
 }
 ```
 
-Doc comments become descriptions. Write the type's own doc comment **below** the `#[derive]`: the compiler hides one above it from derives.
+- Your comments become the descriptions. Write the comment for the type itself **below** the `#[derive]` line, because the compiler does not show `#[derive]` a comment that is above it.
+- `T::schema(&mut types)` returns a reference to the schema, and `Types::to_map` returns all the schemas that were collected.
+- `types.check(&schema, &value)` is useful in tests. It tells you how a piece of JSON differs from the schema, such as `$.steps[2]: missing title`.
 
-To test JSON that a program writes by hand, `types.check(&schema, &value)` says what is wrong with it, such as `$.steps[2]: missing title`.
+## Add it to your app
 
-## See it in a live game
-
-[![A hiker on a forest path at a coiled golden rattlesnake, with a red ring that shows how far it can bite.](https://raw.githubusercontent.com/jtrefry/rattle-trail/main/docs/images/trail.jpg)](https://rattletrail.com)
-
-**[Play Rattle Trail now](https://rattletrail.com)**, free in your browser. It is a multiplayer 3D game, and the showcase for the whole family. Every move a player makes, and every update they get back, is JSON that this library reads and writes. The [game's code](https://github.com/jtrefry/rattle-trail) is open too.
-
-## Try it
-
-Rattle builds on x86-64 Linux. You need `git`, `curl`, and [Bazelisk](https://github.com/bazelbuild/bazelisk) installed as `bazel`. The compiler and the libraries sit side by side in one folder:
-
-```sh
-mkdir rattle-dev && cd rattle-dev
-git clone https://github.com/anthropics/rattle
-git -C rattle checkout 3237c1496bb7566637d2bacf51c67d8c984d4e56
-git clone https://github.com/jtrefry/rattle-json
-
-# A prebuilt compiler, so you need not bootstrap it
-mkdir -p rattle/rattle/build
-curl -fsSL -o rattle/rattle/build/rattle https://github.com/jtrefry/rattle-tiny-api/releases/download/rattle-3237c14/rattle
-echo "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0  rattle/rattle/build/rattle" | sha256sum -c
-chmod +x rattle/rattle/build/rattle
-```
-
-Then run the program above:
-
-```sh
-cd rattle-json && bazel run //:task
-```
-
-The first build also checks the proofs of the standard library, which takes 10 minutes or more. Later builds reuse them.
-
-## Use it in your app
-
-In an app that [rattle-framework](https://github.com/jtrefry/rattle-framework/blob/main/docs/start.md) started, this is all:
+If you created your app with [rattle-framework](https://github.com/jtrefry/rattle-framework/blob/main/docs/start.md), run this in the app's folder:
 
 ```sh
 python3 libs/rattle-framework/scripts/app.py add json
 ```
 
-In any other, add this to `MODULE.bazel`, and `@rattle_json//:json` to the `deps` in `BUILD.bazel`:
+It also adds any other libraries that this one needs.
+
+If you set up your app by hand, add this to `MODULE.bazel`, and add `@rattle_json//:json` to the `deps` in `BUILD.bazel`:
 
 ```
 bazel_dep(name = "rattle_json")
@@ -180,19 +166,51 @@ local_path_override(
 )
 ```
 
-Rattle has no package registry, so an app names the folder of each library it uses.
+Rattle does not have a package registry yet, so your app has to list the folder of every library it uses.
 
-## Read this before you ship
+## Run the example yourself
 
-- **Rattle is a research preview.** Anthropic says it is not security audited and should not be used in production. The same goes for this library.
-- **What is proved:** memory safety, and that no function here can panic, whatever it is given. The rest is tested, not proved. Rattle's [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md) says what its proofs rest on.
-- **Running out of memory** still ends the process.
+You need x86-64 Linux, `git`, `curl`, and [Bazelisk](https://github.com/bazelbuild/bazelisk) installed as `bazel`. Put the compiler and the libraries next to each other in one folder:
 
-## The family
+```sh
+mkdir rattle-dev && cd rattle-dev
+git clone https://github.com/anthropics/rattle
+git -C rattle checkout 3237c1496bb7566637d2bacf51c67d8c984d4e56
+git clone https://github.com/jtrefry/rattle-json
 
-This library is one of many small ones, each with one job, so that an app carries only what it uses. [rattle-framework](https://github.com/jtrefry/rattle-framework) has the goals, [every library](https://github.com/jtrefry/rattle-framework/blob/main/docs/dependencies.md) and how they fit together, and [what you can use today](https://github.com/jtrefry/rattle-framework/blob/main/docs/features.md). The showcase is [Rattle Trail](https://github.com/jtrefry/rattle-trail), a multiplayer 3D game: [play it now](https://rattletrail.com).
+# Download the compiler, so that you do not have to build it
+mkdir -p rattle/rattle/build
+curl -fsSL -o rattle/rattle/build/rattle https://github.com/jtrefry/rattle-tiny-api/releases/download/rattle-3237c14/rattle
+echo "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0  rattle/rattle/build/rattle" | sha256sum -c
+chmod +x rattle/rattle/build/rattle
+```
 
-To work on this library, start with [AGENTS.md](AGENTS.md), and test with `bazel test //...`. The [architecture](https://github.com/jtrefry/rattle-tiny-api/blob/main/docs/architecture/README.md) and [coding patterns](https://github.com/jtrefry/rattle-tiny-api/blob/main/docs/architecture/patterns.md) are shared by the whole family.
+Then run the program above:
+
+```sh
+cd rattle-json
+bazel run //:task
+```
+
+The first build takes 10 minutes or more, because it also checks the proofs of Rattle's own library. Later builds are much faster.
+
+## See it in a real game
+
+[![A hiker on a forest path at a coiled golden rattlesnake, with a red ring that shows how far it can bite.](https://raw.githubusercontent.com/jtrefry/rattle-trail/main/docs/images/trail.jpg)](https://rattletrail.com)
+
+**[Play Rattle Trail now](https://rattletrail.com)**, free in your browser. It is a multiplayer 3D game, and the showcase for the whole family. Every move a player makes, and every update they get back, is JSON that this library reads and writes. The [game's code](https://github.com/jtrefry/rattle-trail) is open too.
+
+## Before you use it in production
+
+- **Rattle is a research preview.** Anthropic says that it has not been security audited and should not be used in production. The same is true of this library.
+- **Know what the proof covers.** The compiler proves that this library is memory safe and can never panic. It does not prove that the library does the right thing. We use tests for that. [Rattle's threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md) explains what the proofs assume.
+- **Running out of memory** still stops the program.
+
+## More
+
+This is one of the small libraries that make up [rattle-framework](https://github.com/jtrefry/rattle-framework). Its documentation explains [the goals](https://github.com/jtrefry/rattle-framework/blob/main/docs/goals.md), [how the libraries fit together](https://github.com/jtrefry/rattle-framework/blob/main/docs/dependencies.md), and [every feature you can use today](https://github.com/jtrefry/rattle-framework/blob/main/docs/features.md).
+
+To work on this library, start with [AGENTS.md](AGENTS.md). Run the tests with `bazel test //...` on x86-64 Linux.
 
 The snake at the top is River Ghost, one of the rare ones to be found in [Rattle Trail](https://github.com/jtrefry/rattle-trail).
 
