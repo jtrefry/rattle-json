@@ -156,12 +156,12 @@ python3 libs/rattle-framework/scripts/app.py add json
 
 It also adds any other libraries that this one needs.
 
-If you set up your app by hand, add this to `MODULE.bazel`, and add `@rattle_json//:json` to the `deps` in `BUILD.bazel`:
+If you set up your app by hand, add this to `MODULE.bazel`, and add `@rattle_framework_json//:json` to the `deps` in `BUILD.bazel`:
 
 ```
-bazel_dep(name = "rattle_json")
+bazel_dep(name = "rattle_framework_json")
 local_path_override(
-    module_name = "rattle_json",
+    module_name = "rattle_framework_json",
     path = "../rattle-json",
 )
 ```
